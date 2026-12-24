@@ -1,80 +1,83 @@
-# GPU Cost Optimisation with Kubernetes
+# GPU cost optimisation on Kubernetes
 
-## **Table of Contents**
-1. [Overview](#overview)
-2. [Why This Project?](#why-this-project)
-3. [Key Features](#key-features)
-4. [Setup Guide](#setup-guide)
-   - [1️⃣ Provision GPU Nodes](#1️⃣-provision-gpu-nodes)
-   - [2️⃣ Enable GPU Access](#2️⃣-enable-gpu-access)
-     - [Option 1: Enable CUDA Time Slicing](#option-1-enable-cuda-time-slicing)
-     - [Option 2: Enable CUDA MPS](#option-2-enable-cuda-mps-multi-process-service)
-   - [3️⃣ Configure GPU Usage in Pods](#3️⃣-configure-gpu-usage-in-pods)
-5. [CUDA Time Slicing vs. MPS](#cuda-time-slicing-vs-mps)
-   - [Explanation of Feature Differences](#explanation-of-feature-differences)
-   - [Conclusion](#conclusion)
-6. [Teardown Guide](#teardown-guide)
-7. [Future Enhancements](#future-enhancements)
+This repo runs two Ollama models (llama2 and mistral) on one NVIDIA T4 on an EKS Spot node, and shares the GPU in two ways through the NVIDIA device plugin: CUDA time-slicing and CUDA MPS. In one recorded run of each, time-slicing used 13947 MiB of the T4's 15360 MiB at 93 to 94% utilisation, and MPS used 6481 MiB at 18 to 39%, most likely because `replicas: 4` under MPS caps each pod at a quarter of the GPU.
 
+| Mode | GPU memory used | GPU utilisation while a model was answering | Source recording |
+| --- | --- | --- | --- |
+| Time-slicing, `replicas: 4` | 13947 MiB of 15360 MiB (two Ollama processes: 8362 MiB and 5582 MiB) | 93 to 94% | [gpu-time-slicing.gif](resources/images/gpu-time-slicing.gif) and [zellij.png](resources/images/zellij.png), 25 Feb 2025 |
+| MPS, `replicas: 4` | 6481 MiB of 15360 MiB (two Ollama processes: 3206 MiB and 3246 MiB) | 18 to 39% | [gpu-mps.gif](resources/images/gpu-mps.gif), 26 Feb 2025 |
 
-## **Overview**
+![Two nvidia-smi outputs side by side for a Tesla T4. Left, time-slicing: 13947 MiB of 15360 MiB in use, 94% utilisation, two ollama processes at 8362 MiB and 5582 MiB. Right, MPS: 6481 MiB of 15360 MiB in use, 30% utilisation, an nvidia-cuda-mps-server process and two ollama processes at 3206 MiB and 3246 MiB.](resources/images/time-slicing-vs-mps-nvidia-smi.png)
 
-**Kubernetes** has become the **de facto standard** for managing all types of workloads, providing scalability, automation, and efficient resource management.
+*nvidia-smi on a Tesla T4 (g4dn.xlarge Spot node on EKS) with llama2 and mistral loaded. Left: time-slicing, 25 Feb 2025. Right: one frame of the MPS recording, 26 Feb 2025. The outlines mark the figures quoted above.*
 
-**AI workloads** perform significantly better on **GPUs** compared to CPUs, as GPUs are optimized for parallel processing, which is essential for deep learning and inference tasks.
+What these numbers are, and what they are not:
 
-To effectively utilize **GPUs** in **Kubernetes**, we need to perform three key tasks:
+- They come from one run of each mode, on different days. They were read frame by frame from the recordings in `resources/images/`. There are no logs.
+- Nothing was timed. This repo makes no claim about which mode answers faster.
+- The MPS run is not a like-for-like comparison. See [what the recordings show](#time-slicing-and-mps-what-the-recordings-show).
 
-- 1️⃣ **Provision GPU nodes**: Create nodes or node groups with **GPU support** in our **K8S Cluster**.
-- 2️⃣ **Enable GPU access**: Install device plugins that allow pods to use specialized hardware features like GPUs.
-- 3️⃣ **Configure GPU usage in pods**: Ensure that workloads explicitly request and leverage GPU resources.
+## What is in this repo
 
-This project demonstrates cost-effective ways to run GPU workloads, using AWS in this case, but these methods can be applied to any cloud provider. By leveraging **NVIDIA device plugin** for **Kubernetes's GPU sharing features**, we can efficiently share GPU resources across multiple workloads while **minimising expenses**.
+- `cuda/`: Helm values for the NVIDIA device plugin, one file per sharing mode.
+- `ollama/`: Helm values for the two Ollama releases.
+- `ollama_chat.py`: makes the two models reply to each other, so both use the GPU.
+- `gpu-monitor.sh`: opens an SSM session on the GPU node and runs `watch -n 1 nvidia-smi`.
+- `resources/zellij/`: the terminal layout used for the recordings. See [layout.md](resources/zellij/layout.md).
+- `cleanup.md`: teardown steps.
 
-## **Why This Project?**
+## Architecture
 
-High-performance GPUs like **NVIDIA A100** or **H100** can be **prohibitively expensive** when running AI workloads. This project shows how to:
+```mermaid
+flowchart TB
+    laptop["Laptop<br/>ollama_chat.py<br/>two kubectl port-forward sessions"]
 
-- ✅ **Share a single GPU** between multiple AI models with **CUDA**(Compute Unified Device Architecture).
-- ✅ Compare **CUDA MPS** and **CUDA Time Slicing** for shared GPU usage.
-- ✅ **Use Spot Instances** to save up to **90% on GPU costs**.
+    subgraph eks["EKS cluster: ollama-cluster"]
+        subgraph cpu["Node group cpu-system-nodes: t3.medium, On-Demand"]
+            sys["Pods with no GPU toleration<br/>CoreDNS, node-feature-discovery master"]
+        end
 
+        subgraph gpu["Node group gpu-spot-nodes: g4dn.xlarge, Spot, taint nvidia.com/gpu=present:NoSchedule"]
+            plugin["NVIDIA device plugin, Helm chart 0.17.0<br/>sharing config: timeSlicing or mps, replicas: 4<br/>advertises 4 x nvidia.com/gpu"]
+            o1["Pod ollama-1, model llama2<br/>limit nvidia.com/gpu: 1"]
+            o2["Pod ollama-2, model mistral<br/>limit nvidia.com/gpu: 1"]
+            t4["1 x NVIDIA Tesla T4, 15360 MiB"]
+        end
+    end
 
-## **Key Features**
+    laptop -- "localhost:11434 to svc/ollama-1" --> o1
+    laptop -- "localhost:11435 to svc/ollama-2" --> o2
+    plugin -- "one shared replica" --> o1
+    plugin -- "one shared replica" --> o2
+    o1 --> t4
+    o2 --> t4
+```
 
-- Deploy **GPU workloads** on **AWS EKS** using **Spot Instances**.
-- Use **NVEDIA CUDA** to run **multiple AI models** on a **single GPU** dynamically.
-- Real-time **monitoring** of GPU usage with **NVIDIA-SMI**.
-- Compare **CUDA MPS vs. Time Slicing** and observe performance differences.
+The GPU node group uses Spot capacity. AWS says Spot Instances are available at up to a 90% discount compared to On-Demand prices ([Amazon EC2 Spot Instances](https://aws.amazon.com/ec2/spot/)). That figure is AWS's stated ceiling, not a result from this repo. The price paid for these runs was not recorded.
 
+## Setup
 
-![Terminal recording: on the left two Ollama models reply to each other, on the right nvidia-smi shows both on one Tesla T4 with time-slicing](resources/images/gpu-time-slicing.gif)
-**Figure 1:** Two Ollama AI models ~~plotting~~ conversing with each other on the same GPU.
-- :link: see [zellij config](resources/zellij/layout.md) for the dashboard used in this console.
+These are the commands used for the recordings in February 2025. They have not been re-run since. Amazon EKS stopped publishing Amazon Linux 2 AMIs on 26 November 2025, and Kubernetes 1.32 was the last version with AL2 AMIs ([AWS FAQ](https://docs.aws.amazon.com/eks/latest/userguide/eks-ami-deprecation-faqs.html)). A new run needs a current Kubernetes version and a current GPU AMI type in steps 2 to 4 below. That change has not been tested here.
 
+You need the AWS CLI, `kubectl`, `helm` and Python 3. `gpu-monitor.sh` also needs the Session Manager plugin for the AWS CLI. The commands assume two IAM roles already exist in the account: `EKSClusterRole` for the cluster and `EKSNodeRole` for the nodes. This repo does not create them.
 
+### 1. Provision the cluster and nodes
 
-## **Setup Guide**
+#### Step 1: Set the environment variables
 
-### **1️⃣ Provision GPU Nodes**
-
-#### **Step 1: Set Up Required Environment Variables**
-
-Before deploying the cluster, set the following environment variables:
+Replace the placeholders with your own values:
 
 ```sh
-export AWS_ACCOUNT_ID="<aws-acccount-id>"
-export SUBNET_IDS="subnet-0bcd6d51,subnet-59f5923f"
-export SECURITY_GROUP_IDS="sg-0643b1246dd531666"
+export AWS_ACCOUNT_ID="<aws-account-id>"
+export SUBNET_IDS="<subnet-id-1>,<subnet-id-2>"
+export SECURITY_GROUP_IDS="<security-group-id>"
 export AWS_REGION="eu-west-1"
 ```
 
-- **SUBNET_IDS**: Specifies the AWS subnets where the EKS cluster will be deployed. Ensure that these subnets are in a VPC with internet connectivity or the necessary private network access.
-- **SECURITY_GROUP_IDS**: Defines the security groups that control inbound and outbound traffic to the EKS cluster. These should allow necessary Kubernetes communication and node access.
+- **SUBNET_IDS**: the subnets for the EKS cluster. They must be in a VPC with internet connectivity or the private network access that EKS needs.
+- **SECURITY_GROUP_IDS**: the security groups that control traffic to the cluster. They must allow Kubernetes communication and node access.
 
-#### **Step 2: Deploy an AWS EKS Cluster**
-
-Create the EKS cluster that will host GPU workloads:
+#### Step 2: Create the EKS cluster
 
 ```sh
 aws eks create-cluster --name ollama-cluster \
@@ -84,7 +87,13 @@ aws eks create-cluster --name ollama-cluster \
   --region ${AWS_REGION}
 ```
 
-#### **Step 3: Deploy CPU Nodes for the Control Plane**
+When the cluster is active, point `kubectl` and `helm` at it:
+
+```sh
+aws eks update-kubeconfig --name ollama-cluster --region ${AWS_REGION}
+```
+
+#### Step 3: Create a CPU node group for system pods
 
 ```sh
 aws eks create-nodegroup \
@@ -100,11 +109,9 @@ aws eks create-nodegroup \
   --labels node-type=cpu,system=true
 ```
 
-- **`--labels node-type=cpu,system=true`**: Labels are metadata tags that help Kubernetes schedule workloads effectively. In this case:
-  - `node-type=cpu` ensures the node group is identified as a CPU-based system.
-  - `system=true` may be used to indicate nodes dedicated for system-level workloads, such as control plane operations or background services.
+The labels `node-type=cpu` and `system=true` mark this group as the place for pods that do not need a GPU.
 
-#### **Step 4: Deploy GPU-enabled Spot Node Group**
+#### Step 4: Create the GPU Spot node group
 
 ```sh
 aws eks create-nodegroup \
@@ -121,40 +128,25 @@ aws eks create-nodegroup \
   --taints key=nvidia.com/gpu,value=present,effect=NO_SCHEDULE
 ```
 
-- **Spot Instances (`--capacity-type SPOT`)**: AWS Spot Instances allow you to run workloads at a significantly reduced cost compared to on-demand pricing. However, they can be interrupted if AWS reclaims the capacity.
-- **GPU Instance Type (`--instance-types g4dn.xlarge`)**: The `g4dn.xlarge` instance provides a single NVIDIA T4 GPU, making it cost-effective for AI inference and smaller training workloads.
-- **AMI Type (`--ami-type AL2_x86_64_GPU`)**: Specifies an Amazon Linux 2 AMI that comes with NVIDIA drivers pre-installed.
-- **Labels (`--labels node-type=gpu`)**: Helps Kubernetes identify that this node group is GPU-based, so it can be scheduled appropriately.
-- **Taints (`--taints key=nvidia.com/gpu,value=present,effect=NO_SCHEDULE`)**: Ensures that only workloads requesting GPUs are scheduled on these nodes.
+- **`--capacity-type SPOT`**: Spot capacity costs less than On-Demand, but AWS can reclaim it at short notice. This setup has no interruption handling and no autoscaler.
+- **`--instance-types g4dn.xlarge`**: one NVIDIA T4 GPU.
+- **`--ami-type AL2_x86_64_GPU`**: an Amazon Linux 2 AMI with the NVIDIA drivers installed.
+- **`--labels node-type=gpu`**: the device plugin values files select this label.
+- **`--taints key=nvidia.com/gpu,value=present,effect=NO_SCHEDULE`**: only pods that tolerate the taint are scheduled on this node.
 
-✅ **Spot Instances reduce GPU costs significantly but may not be suitable for workloads requiring guaranteed availability.**
+### 2. Install the NVIDIA device plugin
 
-## **2️⃣ Enable GPU Access**
+Kubernetes does not see a GPU until a device plugin advertises it. This setup uses the [NVIDIA device plugin](https://github.com/NVIDIA/k8s-device-plugin), installed with Helm. The plugin has two sharing modes, time-slicing and MPS. They are mutually exclusive, so install one or the other.
 
-### **Install NVIDIA K8s Device Plugin**
+#### Option 1: CUDA time-slicing
 
-To enable **GPU access** in Kubernetes, install the **NVIDIA K8s Device Plugin** from:
+##### Step 1: Install the device plugin with the time-slicing values
 
-👉 [NVIDIA/k8s-device-plugin](https://github.com/NVIDIA/k8s-device-plugin)
-
-#### **Why Do You Need This?**
-- The **NVIDIA GPU device plugin** allows Kubernetes to **detect and allocate GPUs** to workloads.
-- Without this plugin, Kubernetes won’t recognize GPUs, even if a node has an **NVIDIA GPU**.
-- Required for both **GPU sharing** features.
-- There are two mutually exclusive modes of GPU sharing: **Time-Slicing** and **Multi-Process Service (MPS)**.
-
----
-
-#### **Option 1: Enable CUDA Time Slicing**
-
-CUDA **Time Slicing** allows multiple workloads to share a single GPU by allocating usage time slots.
-
-##### **Step 1: Deploy NVIDIA Device Plugin with Time Slicing**
 ```sh
 helm repo add nvdp https://nvidia.github.io/k8s-device-plugin
 helm repo update
 
-helm upgrade -i nvidia-device-plugin nvdp/nvidia.github.io/k8s-device-plugin \
+helm upgrade -i nvidia-device-plugin nvdp/nvidia-device-plugin \
   --namespace nvidia-device-plugin \
   --create-namespace \
   --version 0.17.0 \
@@ -162,8 +154,9 @@ helm upgrade -i nvidia-device-plugin nvdp/nvidia.github.io/k8s-device-plugin \
   --values cuda/cuda-time-slicing-values.yaml
 ```
 
-##### **Step 2: Configure Time Slicing**
-The configuration file **cuda/cuda-time-slicing-values.yaml** enables GPU sharing by defining how many workloads can run simultaneously on the same GPU.
+##### Step 2: What the values file sets
+
+`cuda/cuda-time-slicing-values.yaml` contains this sharing config:
 
 ```yaml
 config:
@@ -185,64 +178,51 @@ config:
   default: "default"
 ```
 
-**Explanation**
-- **`"name": "nvidia.com/gpu"`** → Defines the GPU resource type recognized by Kubernetes.
-- **`"replicas": 4`** → Allows up to **4 workloads** to share the same physical GPU by assigning time slices.
-- **`"timeSlicing"`** → Enables GPU time-sharing rather than exclusive access per workload.
+- **`"timeSlicing"`**: pods that share the GPU take turns on it.
+- **`"replicas": 4`**: the node advertises 4 `nvidia.com/gpu` instead of 1, so up to four pods can share the T4.
+- There is no memory or compute limit per pod. The device plugin README says that with time-slicing nothing is done to isolate the workloads, and each one has access to the GPU memory.
 
-✅ **Use Case:** Suitable for large independent workloads that don't require concurrent GPU execution.
+#### Option 2: CUDA MPS (Multi-Process Service)
 
----
+With MPS, a control daemon manages access to the GPU and gives each client a fixed share of memory and compute. The device plugin README (v0.17.0) describes its MPS support as experimental.
 
-#### **Option 2: Enable CUDA MPS (Multi-Process Service)**
+Steps 1 to 3 are what was done by hand on the node for the recording. The device plugin chart also deploys its own MPS control daemon (the `nvidia-device-plugin-mps-control-daemon` DaemonSet), so these manual steps may not be needed. That has not been tested.
 
-CUDA **MPS** allows multiple workloads to share a GPU **concurrently**, optimizing memory and compute utilization.
+##### Step 1: Connect to the GPU node
 
-##### **Step 1: Connect to GPU Node**
-Before enabling MPS, access a GPU node using **AWS Systems Manager (SSM)**:
+Open a shell on the GPU node with AWS Systems Manager (SSM):
+
 ```sh
 aws ssm start-session --target $(aws ec2 describe-instances --region eu-west-1 \
   --filters "Name=instance-type,Values=g4dn.xlarge" "Name=instance-state-name,Values=running" \
   --query "Reservations[0].Instances[0].InstanceId" --output text) --region eu-west-1
 ```
 
-##### **Step 2: Check GPU Compute Mode**
-Verify the current GPU compute mode:
+##### Step 2: Check the GPU compute mode
+
 ```sh
 nvidia-smi -q | grep "Compute Mode"
 ```
-If it returns `Default`, switch to `Exclusive Process` mode for MPS:
 
-By default, most GPUs operate in **Default Compute Mode**, which allows multiple processes to use the GPU but prevents true concurrent execution. **Exclusive Process Mode** ensures that each CUDA application has exclusive access to a GPU partition, which is necessary for **MPS** to function efficiently.
-
-- **Why is this needed?**
-  - **Default Mode** does not allow efficient GPU sharing under MPS.
-  - **Exclusive Process Mode** enables multiple processes to share GPU resources dynamically without blocking each other.
-  - MPS **reduces context switching overhead** and **improves overall performance** when multiple workloads run simultaneously.  
+If it returns `Default`, switch to `Exclusive Process` mode. In this mode only one process, the MPS server, holds the GPU, and the other processes reach the GPU through it.
 
 ```sh
 sudo nvidia-smi -c EXCLUSIVE_PROCESS
 ```
 
-##### **Step 3: Enable the MPS Daemon**
-
-The **MPS Daemon** (Multi-Process Service Daemon) is a background process that enables multiple CUDA applications to share a GPU concurrently. It helps optimize GPU utilization by allowing multiple workloads to execute in parallel instead of time-slicing between them.
-
-**Why is this needed?**
-- Without the MPS daemon, CUDA workloads execute sequentially when running on a shared GPU.
-- MPS enables **lower-latency, parallel execution** of multiple workloads, improving GPU efficiency.
-- It allows AI models and inference tasks to share GPU memory and compute resources dynamically.
+##### Step 3: Start the MPS control daemon
 
 ```sh
 sudo nvidia-cuda-mps-control -d
 ```
 
-##### **Step 4: Deploy NVIDIA Device Plugin with MPS**
+##### Step 4: Install the device plugin with the MPS values
+
 ```sh
 helm repo add nvdp https://nvidia.github.io/k8s-device-plugin
 helm repo update
 
-helm upgrade -i nvidia-device-plugin nvdp/nvidia.github.io/k8s-device-plugin \
+helm upgrade -i nvidia-device-plugin nvdp/nvidia-device-plugin \
   --namespace nvidia-device-plugin \
   --create-namespace \
   --version 0.17.0 \
@@ -250,8 +230,9 @@ helm upgrade -i nvidia-device-plugin nvdp/nvidia.github.io/k8s-device-plugin \
   --values cuda/cuda-mps-values.yaml
 ```
 
-##### **Step 5: Configure MPS**
-The configuration file **cuda/cuda-mps-values.yaml** enables **multi-process service**, allowing concurrent execution of multiple workloads on a single GPU.
+##### Step 5: What the values file sets
+
+`cuda/cuda-mps-values.yaml` contains this sharing config:
 
 ```yaml
 config:
@@ -273,151 +254,134 @@ config:
   default: "default"
 ```
 
-**Explanation**
-- **`"mps"`** → Enables CUDA Multi-Process Service (MPS).
-- **`"replicas": 4`** → Allows **four workloads** to run **concurrently** on the same GPU.
-- **More efficient memory utilization** compared to time-slicing.
+- **`"mps"`**: share the GPU with CUDA MPS.
+- **`"replicas": 4`**: the node advertises 4 `nvidia.com/gpu`, and each one is limited to an equal share of the GPU's memory and compute. On a T4 with 15360 MiB that is 3840 MiB per pod. This matters for the results. See [what the recordings show](#time-slicing-and-mps-what-the-recordings-show).
 
-✅ **Use Case:** Ideal for AI inference and workloads that benefit from concurrent execution.
+### 3. Deploy the two Ollama releases
 
-
-
-### **3️⃣ Configure GPU Usage in Pods**
-
-#### **How Pods Request GPUs**
-
-In Kubernetes, pods request GPUs using **resource requests and limits** in their configuration. The **NVIDIA device plugin** registers GPUs as **extended resources**, which allows pods to specify GPU requirements explicitly.
-
-- **Resource Requests (`requests`)**: Defines the minimum GPU resources a pod requires. Kubernetes guarantees this allocation.
-- **Resource Limits (`limits`)**: Specifies the maximum GPU resources a pod can consume.
-- **Runtime Class (`runtimeClassName`)**: Ensures the container runtime supports GPU acceleration.
-
-When a pod requests a GPU, Kubernetes schedules it onto a node with an available GPU, based on the **NVIDIA device plugin's** registration.
-
-**Configuration Example: GPU Requests in Ollama**
-
-The configuration file **ollama/ollama-1-values.yaml**:
-
-```yaml
-ollama:
-  runtimeClassName: "nvidia"  # Ensures GPU-enabled runtime
-  gpu:
-    enabled: true             # Enables GPU usage
-    type: 'nvidia'            # Specifies NVIDIA GPU type
-    number: 1                 # Required by chart, set to same value as resources.limits.nvidia.com/gpu below
-  resources:
-    limits:
-      nvidia.com/gpu: 1       # Maximum GPU resources assigned
-    requests:
-      nvidia.com/gpu: 1       # Minimum GPU resources required
-```
-
-#### **Deploying Ollama AI Instances**
-
-Install two **Ollama AI** instances that will run on the GPU nodes:
+> **Warning:** Ollama has no authentication. Do not expose these services outside the cluster.
 
 ```sh
+helm repo add ollama-helm https://helm.otwld.com/
+helm repo update
+
 helm upgrade -i ollama-1 ollama-helm/ollama --namespace ollama --create-namespace --values ollama/ollama-1-values.yaml
 helm upgrade -i ollama-2 ollama-helm/ollama --namespace ollama --create-namespace --values ollama/ollama-2-values.yaml
 ```
 
-#### **Explanation**
-- **`runtimeClassName: "nvidia"`** → Ensures the container runs in an **NVIDIA GPU-enabled** runtime.
-- **`gpu.enabled: true`** → Enables GPU acceleration for the container.
-- **`resources.requests.nvidia.com/gpu: 1`** → Ensures at least **one GPU** is allocated for the pod.
-- **`resources.limits.nvidia.com/gpu: 1`** → Ensures the pod **cannot exceed** one GPU.
+`ollama/ollama-1-values.yaml` (the second file is the same apart from the model, `mistral`):
 
-✅ **This ensures each Ollama AI instance is scheduled on a node with an available GPU, utilizing Kubernetes’ GPU scheduling features.**
+```yaml
+ollama:
+  gpu:
+    enabled: true
+    type: 'nvidia'
+    number: 1
 
-![GPU Node](resources/images/gpu_node.png)
-**Figure 2:** Two Ollama AI models running on the same GPU, with necessary NVEDIA device plugin and system pods
+  # -- List of models to pull at container startup
+  models:
+    pull:
+      - llama2
 
+extraEnv:
+  - name: NVIDIA_VISIBLE_DEVICES
+    value: "all"
+  - name: OLLAMA_DEBUG
+    value: "1"
 
-## **CUDA Time Slicing vs. MPS**
+# Ollama has no authentication. Keep the service inside the cluster and
+# reach it with kubectl port-forward (see README).
+service:
+  type: ClusterIP
+```
 
-The following **animated GIFs** illustrate the differences between **Time Slicing** and **MPS** when running two Ollama models alongside `nvidia-smi`.
+- **`ollama.gpu.enabled: true`** and **`number: 1`**: the chart adds a limit of `nvidia.com/gpu: 1` to the container and a toleration for the `nvidia.com/gpu` taint.
+- With sharing configured, one `nvidia.com/gpu` is one shared replica, not a whole GPU. That is how both pods land on the same T4.
+- **`service.type: ClusterIP`**: the service is reachable only inside the cluster.
+- No `runtimeClassName` is set, so the pods use the node's default container runtime. Earlier versions of these files set `runtimeClassName` under `ollama:`, where the chart does not read it, so it had no effect. The device plugin README says a RuntimeClass is only needed when the NVIDIA runtime is not the node's default.
+
+![k9s pod list for the GPU node, all pods Running: aws-node, kube-proxy, the NVIDIA device plugin, GPU feature discovery, the node feature discovery worker, ollama-1 and ollama-2. The AWS account ID in the header is masked.](resources/images/gpu_node.png)
+
+*The pods on the GPU node, shown in k9s. The grey block masks the AWS account ID.*
+
+### Talk to the models
+
+The services are `ClusterIP`, so forward one local port to each. Run these in two terminals and leave them running:
+
+```sh
+kubectl -n ollama port-forward svc/ollama-1 11434:11434
+kubectl -n ollama port-forward svc/ollama-2 11435:11434
+```
+
+Then install the Python packages and start the chat between the two models:
+
+```sh
+pip install -r requirements.txt
+python3 ollama_chat.py
+```
+
+`ollama_chat.py` reads the two base URLs from the environment. The defaults match the port-forwards above:
+
+| Variable | Default | Service |
+| --- | --- | --- |
+| `OLLAMA_1_URL` | `http://localhost:11434` | `ollama-1` (llama2) |
+| `OLLAMA_2_URL` | `http://localhost:11435` | `ollama-2` (mistral) |
+
+To watch the GPU while they talk, run `./gpu-monitor.sh` in another terminal. The [zellij layout](resources/zellij/layout.md) puts the chat and the monitor side by side, as in the recordings.
+
+## Time-slicing and MPS: what the recordings show
+
+Both recordings show the chat on the left and `nvidia-smi`, refreshed every second, on the right. The figures below were read frame by frame from the two GIFs.
 
 <table>
   <tr>
-    <th style="padding: 10px; border: none; text-align: left; vertical-align: top;"><b>Time Slicing</b></th>
-    <th style="padding: 10px; border: none; text-align: left; vertical-align: top;"><b>MPS</b></th>
+    <th align="left">Time-slicing, 25 Feb 2025</th>
+    <th align="left">MPS, 26 Feb 2025</th>
   </tr>
   <tr>
-    <td style="padding: 10px; border: none; vertical-align: top;"><img src="resources/images/gpu-time-slicing.gif" /></td>
-    <td style="padding: 10px; border: none; vertical-align: top;">
-      <img src="resources/images/gpu-mps.gif" />
-    </td>
+    <td valign="top"><img src="resources/images/gpu-time-slicing.gif" alt="Terminal recording of the time-slicing run. Left pane: llama2 and mistral reply to each other. Right pane: nvidia-smi for a Tesla T4, memory rising to 13947 MiB and utilisation at 93 to 94% while a model answers." /></td>
+    <td valign="top"><img src="resources/images/gpu-mps.gif" alt="Terminal recording of the MPS run. Left pane: llama2 and mistral reply to each other. Right pane: nvidia-smi for a Tesla T4 in exclusive process mode, memory rising to 6481 MiB and utilisation between 18% and 39%." /></td>
   </tr>
   <tr>
-    <td style="padding: 10px; border: none; vertical-align: top;">
-      <b>GPU Utilization:</b> Above 90% when either AI is active.<br>
-      <b>Memory Usage:</b> Chatbot 1 uses over 8GB, Chatbot 2 uses over 5GB.<br>
-      <b>Total Memory Usage:</b> 14GB out of 16GB utilized.
-      <b>Chatbot Response Speed:</b> 🚀 **Faster** due to full GPU access per request.<br>
+    <td valign="top">
+      <b>Memory in use:</b> 8365 MiB after the first model loaded, 13947 to 13957 MiB of 15360 MiB with both loaded.<br>
+      <b>Ollama processes:</b> 8362 MiB and 5582 MiB.<br>
+      <b>GPU utilisation:</b> 93 to 94% while a model was answering, 0% between answers.<br>
+      <b>Compute mode:</b> Default.<br>
+      <b>Response speed:</b> not measured.
     </td>
-    <td style="padding: 10px; border: none; vertical-align: top;">
-      <b>GPU Utilization:</b> Alternates between 15% and 40%.<br>
-      <b>Memory Usage:</b> Each AI gets roughly 3.2GB.<br>
-      <b>Total Memory Usage:</b> Evenly distributed across workloads.
-      <b>Chatbot Response Speed:</b> 🐢 **Slower** due to shared GPU processing.<br>
+    <td valign="top">
+      <b>Memory in use:</b> 3235 MiB after the first model loaded, 6481 MiB of 15360 MiB with both loaded.<br>
+      <b>Ollama processes:</b> 3206 MiB and 3246 MiB, plus 26 MiB for <code>nvidia-cuda-mps-server</code>.<br>
+      <b>GPU utilisation:</b> 18 to 39% once both models were loaded.<br>
+      <b>Compute mode:</b> E. Process (exclusive process).<br>
+      <b>Response speed:</b> not measured.
     </td>
   </tr>
-</table>  
+</table>
 
+### Why the MPS figures are low (an inference, not tested)
 
+Both values files in `cuda/` set `replicas: 4`. The setting means different things in the two modes. The quotes below are from the [NVIDIA device plugin README, v0.17.0](https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.0/README.md#shared-access-to-gpus).
 
-### **Explanation of Feature Differences**
+- **Time-slicing.** `replicas` only sets how many pods can share the GPU. The README says "nothing special is done to isolate workloads that are granted replicas from the same underlying GPU, and each workload has access to the GPU memory". The two models took what they asked for: 8362 MiB and 5582 MiB.
+- **MPS.** The README says the memory allowed per client is "limited to an equal fraction of the total device memory", and that the MPS control daemon "also limits the amount of compute capacity that can be consumed by a client". With `replicas: 4` on a 15360 MiB T4, that is 3840 MiB per pod.
 
-- **Time Slicing** assigns the entire GPU to a single process at a time, leading to full GPU utilization per workload. However, it introduces **latency when switching** between workloads and does not efficiently share memory.
-- **MPS (Multi-Process Service)** allows multiple workloads to share GPU resources concurrently, leading to **better memory utilization** and **more stable GPU usage** but at the cost of **slower individual responses** since workloads must share compute power.
+Under MPS the two Ollama processes used 3206 MiB and 3246 MiB. Both are below 3840 MiB, and both are well below what the same models used under time-slicing. The most likely reading is that each model was held to a quarter of the GPU. If so, the MPS run compares a 25% cap with no cap. It does not show how the two modes compare when both models get the memory they need.
 
-Below is a detailed comparison of the two approaches based on real test results:
+This is an inference from the configuration and the upstream documentation. It was not tested. There is no MPS run with a different `replicas` value, and no record of how much of each model Ollama placed on the GPU.
 
-| Feature               | **Time Slicing 🚀** | **MPS ⚡** |
-|---------------------- |-------------------|-------------------|
-| **Process Execution**  | **Alternates workloads (one at a time)** | **Runs multiple workloads in parallel** |
-| **GPU Utilization**   | **Spikes to 90%+** when chatbot is active | **Fluctuates between 15% and 40%** |
-| **Total Utilization** | **Near 100%, but fluctuates** | **Stable at lower utilization (~40%)** |
-| **Latency (Response Time)**  | **Faster** 🚀 (Full GPU per chatbot) | **Slower** 🐢 (Shared GPU resources) |
-| **Best For**         | **Low-latency, burst workloads** (single-task inference) | **Running multiple AI tasks together** |
-| **Memory Sharing**   | ❌ **No** (each process gets its own memory) | ✅ **Yes** (evenly distributed) |
-| **Memory Efficiency** | 🟡 **Medium** (unused memory stays allocated) | 🟢 **High** (memory dynamically shared) |
-| **Total Memory Usage** | **Chatbot 1: 8GB+, Chatbot 2: 5GB+** (14GB used) | **Each AI gets ~3.2GB, well-distributed** |
-| **Risk of Starvation** | ❌ **No** (full access when running) | ⚠️ **Possible if one AI dominates resources** |
+## Not done
 
-✅ **Time Slicing is ideal for workloads that require low-latency responses**, but it can be inefficient with memory and GPU allocation.  
-✅ **MPS provides better overall efficiency**, but individual workloads receive less GPU power, leading to slower responses.     |
+- **A fair MPS run.** MPS with `replicas: 2`, so that each pod gets half of the GPU (7680 MiB). That is still less than the 8362 MiB the larger process used under time-slicing.
+- **Timing.** Tokens per second for both modes. Ollama reports `eval_count` and `eval_duration` in the last chunk of a streamed response. `ollama_chat.py` does not record them.
+- **GPU and CPU split.** Whether part of each model ran on the CPU under MPS. `ollama ps` shows the split. It was not captured.
+- **Repeat runs and logs.** Each mode was run once. The evidence is two screen recordings and two screenshots.
+- **Cost.** No price or bill was recorded, for Spot or On-Demand.
+- **Spot interruption handling and autoscaling.** The GPU node group is fixed at one node.
+- **MIG (Multi-Instance GPU).** Hardware partitioning of one GPU into isolated instances. NVIDIA supports MIG from the Ampere generation onwards ([supported GPUs](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/supported-gpus.html)). The T4 is older, so MIG needs a different instance type. Not built.
+- **Knative scale to zero.** Scaling the Ollama pods to zero when they are idle. Not built.
 
-### **Conclusion**
+## Teardown
 
-✅ If your goal is to run two or more Ollama models **efficiently**, MPS is the better choice as it ensures **steady GPU utilisation** and **maximises parallel execution**.
-
-
-
-## **Teardown Guide**
-
-:link: see [cleanup.md](cleanup.md)
-
-
-## **Future Enhancements**
-
-- ✅ Use **SPOT GPU Nodes**.
-
-- 🔜 Introduce **MIG** on **A100 GPUs** for strict isolation.
-
-  - **What is MIG (Multi-Instance GPU)?** MIG is a **hardware-based** GPU partitioning feature available on **NVIDIA A100 and newer GPUs**. It allows a single GPU to be **split into multiple isolated instances**, each behaving like a separate GPU.
-  - **CUDA vs. MIG:** CUDA-based solutions like **MPS and Time Slicing** enable **software-level sharing**, whereas **MIG provides true hardware-level isolation**.
-  - **Availability:** MIG is **not available on smaller AWS GPUs** like the T4 (used in `g4dn.xlarge` instances). It is primarily available on **A100 GPUs (********`p4`******** and ********`p5`******** instances)** in AWS, making it suitable for **multi-tenant GPU workloads with guaranteed performance**.
-
-- 🔜 Enhance **auto-scaling** with **Knative**
-
-  - **GPU node auto-scaling to zero**: Knative allows **on-demand scaling**, meaning GPU nodes can be **scaled down to zero** when not in use.
-  - **Potential cost savings:** Since GPU instances are expensive, shutting them down when idle can **reduce costs significantly**—especially when running workloads that have sporadic GPU usage, such as inference services.
-
-- 🔜 Compare additional **GPU-sharing strategies**.
-
-- 🔜 Integrate **cost monitoring tools**.
-
-
-
-
+See [cleanup.md](cleanup.md).
