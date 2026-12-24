@@ -41,6 +41,8 @@ aws eks list-nodegroups --cluster-name ollama-cluster --region ${AWS_REGION}
 
 When you delete an AWS EKS cluster, some resources may remain, such as **Classic Load Balancers (CLB), Security Groups, Elastic IPs, and Route53 records**. This guide helps you remove those remaining resources to avoid unnecessary charges.
 
+The Ollama services in this repo are `ClusterIP`, so the setup guide does not create a load balancer. Steps 1 and 2 only apply if you changed a service to `LoadBalancer`. Replace `<load-balancer-name>` with a name from the first command.
+
 ---
 
 ### 🔥 Step 1: Delete the Classic Load Balancer
@@ -52,7 +54,7 @@ aws elb describe-load-balancers --region ${AWS_REGION} --query "LoadBalancerDesc
 
 **Delete the Load Balancer:**
 ```sh
-aws elb delete-load-balancer --load-balancer-name a714d2d3e91ac41a0a598c84fb65e4e9 --region ${AWS_REGION}
+aws elb delete-load-balancer --load-balancer-name <load-balancer-name> --region ${AWS_REGION}
 ```
 
 **Verify Deletion:**
@@ -67,7 +69,7 @@ aws elb describe-load-balancers --region ${AWS_REGION} --query "LoadBalancerDesc
 
 AWS won’t allow you to delete a security group **if it’s still in use**. First, find the security group ID:
 ```sh
-aws ec2 describe-security-groups --filters Name=group-name,Values="Security group for Kubernetes ELB a714d2d3e91ac41a0a598c84fb65e4e9*" --query "SecurityGroups[*].GroupId" --region ${AWS_REGION}
+aws ec2 describe-security-groups --filters Name=group-name,Values="Security group for Kubernetes ELB <load-balancer-name>*" --query "SecurityGroups[*].GroupId" --region ${AWS_REGION}
 ```
 
 If it returns something like:
@@ -106,7 +108,7 @@ aws ec2 release-address --allocation-id eipalloc-1234567890abcdef0 --region ${AW
 
 ### 🔥 Step 4: Check for Route53 Records (Optional)
 
-If you used **a custom domain** with Knative, check if **Route53 still has records pointing to the old Load Balancer**:
+If you pointed **a custom domain** at a load balancer, check if **Route53 still has records pointing to the old Load Balancer**:
 ```sh
 aws route53 list-hosted-zones --query "HostedZones[*].Name"
 ```

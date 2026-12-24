@@ -1,26 +1,21 @@
 ollama:
-  runtimeClassName: "nvidia"
   gpu:
     enabled: true
     type: 'nvidia'
     number: 1
-  resources:
-    limits:
-      nvidia.com/gpu: 1  
-    requests:
-      nvidia.com/gpu: 1  
 
-   
   # -- List of models to pull at container startup
   models:
     pull:
-      - llama2
+      - mistral
 
-extraEnv: 
+extraEnv:
   - name: NVIDIA_VISIBLE_DEVICES
     value: "all"
   - name: OLLAMA_DEBUG
     value: "1"
 
+# Ollama has no authentication. Keep the service inside the cluster and
+# reach it with kubectl port-forward (see README).
 service:
-  type: LoadBalancer
+  type: ClusterIP
