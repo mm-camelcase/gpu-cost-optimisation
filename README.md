@@ -48,7 +48,7 @@ High-performance GPUs like **NVIDIA A100** or **H100** can be **prohibitively ex
 - Compare **CUDA MPS vs. Time Slicing** and observe performance differences.
 
 
-![Infrastructure](gpu-time-slicing.gif)
+![Terminal recording: on the left two Ollama models reply to each other, on the right nvidia-smi shows both on one Tesla T4 with time-slicing](resources/images/gpu-time-slicing.gif)
 **Figure 1:** Two Ollama AI models ~~plotting~~ conversing with each other on the same GPU.
 - :link: see [zellij config](resources/zellij/layout.md) for the dashboard used in this console.
 
@@ -296,7 +296,7 @@ When a pod requests a GPU, Kubernetes schedules it onto a node with an available
 
 **Configuration Example: GPU Requests in Ollama**
 
-The configuration file **olama/ollama-1-values.yaml**:
+The configuration file **ollama/ollama-1-values.yaml**:
 
 ```yaml
 ollama:
@@ -317,8 +317,8 @@ ollama:
 Install two **Ollama AI** instances that will run on the GPU nodes:
 
 ```sh
-helm upgrade -i ollama-1 ollama-helm/ollama --namespace ollama --create-namespace --values olama/ollama-1-values.yaml
-helm upgrade -i ollama-2 ollama-helm/ollama --namespace ollama --create-namespace --values olama/ollama-2-values.yaml
+helm upgrade -i ollama-1 ollama-helm/ollama --namespace ollama --create-namespace --values ollama/ollama-1-values.yaml
+helm upgrade -i ollama-2 ollama-helm/ollama --namespace ollama --create-namespace --values ollama/ollama-2-values.yaml
 ```
 
 #### **Explanation**
