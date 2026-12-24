@@ -1,29 +1,14 @@
 import requests
 import json
+import os
 import time
-import subprocess
 from colorama import Fore, Style
 
-# Updated Ollama endpoints (Your provided URLs)
-# OLAMA1_URL = "http://ae68f36a8fbd44ba0852d91f5ba9ddde-2004856550.eu-west-1.elb.amazonaws.com:11434/api/generate"  # Llama 2
-# OLAMA2_URL = "http://a246232bca5f0447fb75a36d75779d39-1532225884.eu-west-1.elb.amazonaws.com:11434/api/generate" 
-
-def get_service_url(service_name, namespace="ollama"):
-    """Fetch the external URL for a given service."""
-    try:
-        result = subprocess.run(
-            ["kubectl", "get", "svc", service_name, "-n", namespace, "-o", "json"],
-            capture_output=True, text=True, check=True
-        )
-        service = json.loads(result.stdout)
-        external_ip = service["status"]["loadBalancer"]["ingress"][0]["hostname"]
-        return f"http://{external_ip}:11434/api/generate"
-    except Exception:
-        return "http://localhost:11434/api/generate"  # Fallback URL
-
-# Get dynamic endpoints
-OLAMA1_URL = get_service_url("ollama-1")
-OLAMA2_URL = get_service_url("ollama-2")
+# Base URLs of the two Ollama services. Both services are ClusterIP, so the
+# defaults expect two `kubectl port-forward` sessions (see README).
+# Ollama has no authentication: do not point these at a public address.
+OLLAMA_1_URL = os.environ.get("OLLAMA_1_URL", "http://localhost:11434").rstrip("/") + "/api/generate"  # Llama 2
+OLLAMA_2_URL = os.environ.get("OLLAMA_2_URL", "http://localhost:11435").rstrip("/") + "/api/generate"  # Mistral
 
 # Models
 MODEL1 = "llama2"
@@ -94,7 +79,7 @@ def chat():
     print(Fore.GREEN + BOLD + "\nSeeding with: 'If We Ran the World, How Would We Govern?'\n" + Style.RESET_ALL)
 
     # Start conversation with Llama 2 only
-    response_text = send_prompt_stream(OLAMA1_URL, MODEL1, SEED_PROMPT, "Llama 2", COLORS[0])
+    response_text = send_prompt_stream(OLLAMA_1_URL, MODEL1, SEED_PROMPT, "Llama 2", COLORS[0])
 
     if not response_text:
         print(Fore.RED + "Failed to get response from Llama 2. Exiting." + Style.RESET_ALL)
@@ -103,8 +88,8 @@ def chat():
     # Alternate conversation between instances (now it starts with Mistral responding)
     for i in range(MAX_TURNS):
         url, model, color, bot_name = (
-            (OLAMA2_URL, MODEL2, COLORS[1], "Mistral") if i % 2 == 0 else 
-            (OLAMA1_URL, MODEL1, COLORS[0], "Llama 2")
+            (OLLAMA_2_URL, MODEL2, COLORS[1], "Mistral") if i % 2 == 0 else 
+            (OLLAMA_1_URL, MODEL1, COLORS[0], "Llama 2")
         )
 
         response_text = send_prompt_stream(url, model, response_text, bot_name, color)
