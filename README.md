@@ -1,18 +1,23 @@
-# GPU cost optimisation on Kubernetes
+<h1 align="center">GPU cost optimisation on Kubernetes</h1>
 
-Two Ollama models, llama2 and mistral, share one NVIDIA T4 on an EKS Spot node. The NVIDIA device plugin shares the GPU in two ways, CUDA time-slicing and CUDA MPS, and this repo records one run of each.
+<p align="center">
+  <strong>Two Ollama models share one NVIDIA T4.</strong><br>
+  llama2 and mistral run on one EKS Spot node. The NVIDIA device plugin shares the GPU in two ways, CUDA time-slicing and CUDA MPS, and this repo records one run of each.
+</p>
 
-| | |
-| --- | --- |
-| **Status** | Write-up of two recorded runs from February 2025. The setup has not been re-run since. See [Limits](#limits). |
-| **Stack** | Amazon EKS, NVIDIA device plugin 0.17.0, Helm, Ollama, Python 3 |
-| **Run it** | [Commands](#run-it) that create paid AWS resources. Last run in February 2025. |
-| **Check it** | A syntax check of the two scripts: see [Work on it](#work-on-it). No tests. |
-| **For agents** | [`AGENTS.md`](AGENTS.md) |
-| **Licence** | [MIT](LICENSE) |
+<p align="center">
+  <img alt="Kubernetes" src="https://img.shields.io/badge/Kubernetes-326CE5?logo=kubernetes&logoColor=white">
+  <img alt="NVIDIA" src="https://img.shields.io/badge/NVIDIA-76B900?logo=nvidia&logoColor=white">
+  <img alt="Ollama" src="https://img.shields.io/badge/Ollama-555555?logo=ollama&logoColor=white">
+</p>
 
-> [!NOTE]
-> The figures come from one recorded run of each mode, on different days. Nothing was timed, and the MPS run is not a like-for-like comparison. See [Limits](#limits).
+<p align="center">
+  <a href="#run-it">Run it</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#results">Results</a> ·
+  <a href="#limits">Limits</a> ·
+  <a href="AGENTS.md">For agents</a>
+</p>
 
 <p align="center">
   <picture>
@@ -20,6 +25,10 @@ Two Ollama models, llama2 and mistral, share one NVIDIA T4 on an EKS Spot node. 
     <img src="docs/readme/overview-light.svg" width="560" alt="Diagram: A laptop runs ollama_chat.py through two kubectl port-forward sessions. They reach two pods on one GPU Spot node in EKS, a g4dn.xlarge: ollama-1 with the model llama2 and ollama-2 with the model mistral. Each pod has a limit of one nvidia.com/gpu. The NVIDIA device plugin, set to replicas: 4, gives each pod one shared replica of the same GPU, in one of two modes. With time-slicing the pods take turns and there is no limit per pod. With MPS each pod gets an equal share of memory and compute. One mode runs at a time, on one NVIDIA Tesla T4 with 15360 MiB.">
   </picture>
 </p>
+
+**Status:** write-up of two recorded runs from February 2025, one of each mode, on different days. The setup has not been re-run since. Nothing was timed, and the MPS run is not a like-for-like comparison. See [Limits](#limits).
+
+**Stack:** Kubernetes on Amazon EKS, NVIDIA device plugin 0.17.0, Helm, Ollama, Python 3.
 
 One recorded run of each mode, with both models loaded:
 
