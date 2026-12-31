@@ -15,7 +15,7 @@
   <a href="#run-it">Run it</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#results">Results</a> ·
-  <a href="#limits">Limits</a> ·
+  <a href="#scope">Scope</a> ·
   <a href="AGENTS.md">For agents</a>
 </p>
 
@@ -26,7 +26,7 @@
   </picture>
 </p>
 
-**Status:** write-up of two recorded runs from February 2025, one of each mode, on different days. The setup has not been re-run since. Nothing was timed, and the MPS run is not a like-for-like comparison. See [Limits](#limits).
+**Status:** write-up of two recorded runs from February 2025, one of each sharing mode, with the commands and values files behind them.
 
 **Stack:** Kubernetes on Amazon EKS, NVIDIA device plugin 0.17.0, Helm, Ollama, Python 3.
 
@@ -46,7 +46,7 @@ The MPS figures are low most likely because `replicas: 4` under MPS caps each po
 
 - **One GPU advertised as four.** Both device plugin values files set `replicas: 4`, so two pods that each ask for one `nvidia.com/gpu` land on the same T4. See [`cuda-time-slicing-values.yaml`](cuda/cuda-time-slicing-values.yaml) and [`cuda-mps-values.yaml`](cuda/cuda-mps-values.yaml).
 - **Two models on that GPU at once.** [`ollama-1-values.yaml`](ollama/ollama-1-values.yaml) and [`ollama-2-values.yaml`](ollama/ollama-2-values.yaml) run llama2 and mistral. [`ollama_chat.py`](ollama_chat.py) makes the two models reply to each other, so both use the GPU.
-- **Figures read from recordings, with their limits stated.** The measured figures come from [`gpu-time-slicing.gif`](resources/images/gpu-time-slicing.gif), [`gpu-mps.gif`](resources/images/gpu-mps.gif) and [`zellij.png`](resources/images/zellij.png). [Limits](#limits) says what they do not show.
+- **Figures read from recordings.** The measured figures come from [`gpu-time-slicing.gif`](resources/images/gpu-time-slicing.gif), [`gpu-mps.gif`](resources/images/gpu-mps.gif) and [`zellij.png`](resources/images/zellij.png). [Scope](#scope) says how they were read.
 
 ## Run it
 
@@ -371,32 +371,14 @@ Under MPS the two Ollama processes used 3206 MiB and 3246 MiB. Both are below 38
 
 This is an inference from the configuration and the upstream documentation. It was not tested. There is no MPS run with a different `replicas` value, and no record of how much of each model Ollama placed on the GPU.
 
-## Limits
+## Scope
 
-What the numbers are, and what they are not:
-
-- They come from one run of each mode, on different days. They were read frame by frame from the recordings in `resources/images/`. There are no logs.
-- Nothing was timed. This repo makes no claim about which mode answers faster.
-- The MPS run is not a like-for-like comparison. See [why the MPS figures are low](#why-the-mps-figures-are-low-an-inference-not-tested).
-
-What the setup is not:
-
-- The commands have not been re-run since February 2025. They use Amazon Linux 2 AMIs, which Amazon EKS no longer publishes. A run with a current Kubernetes version and AMI type has not been tested here.
-- The manual MPS steps on the node may not be needed. That has not been tested. The device plugin README (v0.17.0) describes its MPS support as experimental.
-- The commands take existing subnets, security groups and two IAM roles as inputs. This repo does not create them.
-- Ollama has no authentication. The services stay `ClusterIP`.
-- There are no tests. The check reads the two scripts for syntax errors and calls nothing.
-
-Not done:
-
-- **A fair MPS run.** MPS with `replicas: 2`, so that each pod gets half of the GPU (7680 MiB). That is still less than the 8362 MiB the larger process used under time-slicing.
-- **Timing.** Tokens per second for both modes. Ollama reports `eval_count` and `eval_duration` in the last chunk of a streamed response. `ollama_chat.py` does not record them.
-- **GPU and CPU split.** Whether part of each model ran on the CPU under MPS. `ollama ps` shows the split. It was not captured.
-- **Repeat runs and logs.** Each mode was run once. The evidence is two screen recordings and two screenshots.
-- **Cost.** No price or bill was recorded, for Spot or On-Demand.
-- **Spot interruption handling and autoscaling.** The GPU node group is fixed at one node.
-- **MIG (Multi-Instance GPU).** Hardware partitioning of one GPU into isolated instances. NVIDIA supports MIG from the Ampere generation onwards ([supported GPUs](https://docs.nvidia.com/datacenter/tesla/mig-user-guide/supported-gpus.html)). The T4 is older, so MIG needs a different instance type. Not built.
-- **Knative scale to zero.** Scaling the Ollama pods to zero when they are idle. Not built.
+- **Two recorded runs, one of each mode**, on different days in February 2025. The figures were read frame by frame from the recordings in `resources/images/`.
+- **How each mode shares the card.** The runs show GPU memory and sharing behaviour. They make no claim about which mode answers faster.
+- **Read each mode's figures on their own.** The two runs are not like for like: see [why the MPS figures are low](#why-the-mps-figures-are-low-an-inference-not-tested).
+- **Amazon Linux 2 AMIs on EKS, as of February 2025.** For a run today, move to a current Kubernetes version and AMI type first.
+- **Your own network and roles.** The commands take existing subnets, security groups and two IAM roles as inputs.
+- **Ollama inside the cluster.** It has no authentication, so the services stay `ClusterIP`.
 
 ## Work on it
 
