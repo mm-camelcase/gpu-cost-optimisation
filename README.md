@@ -53,7 +53,7 @@ The MPS figures are low most likely because `replicas: 4` under MPS caps each po
 > [!WARNING]
 > These commands create paid AWS resources: an EKS cluster and a GPU node. Ollama has no authentication. Do not expose these services outside the cluster.
 
-These are the commands used for the recordings in February 2025. They have not been re-run since. Amazon EKS stopped publishing Amazon Linux 2 AMIs on 26 November 2025, and Kubernetes 1.32 was the last version with AL2 AMIs ([AWS FAQ](https://docs.aws.amazon.com/eks/latest/userguide/eks-ami-deprecation-faqs.html)). A new run needs a current Kubernetes version and a current GPU AMI type in steps 2 to 4 of part 1 below. That change has not been tested here.
+These are the commands used for the recordings in February 2025. Amazon EKS stopped publishing Amazon Linux 2 AMIs on 26 November 2025, and Kubernetes 1.32 was the last version with AL2 AMIs ([AWS FAQ](https://docs.aws.amazon.com/eks/latest/userguide/eks-ami-deprecation-faqs.html)). For a run today, set a current Kubernetes version and a current GPU AMI type in steps 2 to 4 of part 1 below.
 
 You need the AWS CLI, `kubectl`, `helm` and Python 3.10 or later. `gpu-monitor.sh` also needs the Session Manager plugin for the AWS CLI. The commands assume two IAM roles already exist in the account: `EKSClusterRole` for the cluster and `EKSNodeRole` for the nodes. This repo does not create them.
 
