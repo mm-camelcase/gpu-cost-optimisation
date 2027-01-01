@@ -152,7 +152,7 @@ helm upgrade -i nvidia-device-plugin nvdp/nvidia-device-plugin \
   --values cuda/cuda-time-slicing-values.yaml
 ```
 
-**Option 2: CUDA MPS (Multi-Process Service).** Steps 1 to 3 are what was done by hand on the node for the recording. The device plugin chart also deploys its own MPS control daemon (the `nvidia-device-plugin-mps-control-daemon` DaemonSet), so these manual steps may not be needed. That has not been tested.
+**Option 2: CUDA MPS (Multi-Process Service).** Steps 1 to 3 are what was done by hand on the node for the recording. The device plugin chart also deploys its own MPS control daemon (the `nvidia-device-plugin-mps-control-daemon` DaemonSet), which may make the manual steps unnecessary.
 
 Step 1: open a shell on the GPU node with AWS Systems Manager (SSM).
 
